@@ -1,45 +1,49 @@
+import logging
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-# Create the FastAPI application
-app = FastAPI(
-    title="Brain MRI Analysis API",
-    description="Radiology-guided explainable brain MRI analysis using LLaVA",
-    version="1.0.0"
+from app.config import get_settings
+from app.routes.analysis import router as analysis_router
+from app.schemas import HealthResponse
+from app.services.llava_service import check_ollama_health
+
+
+settings = get_settings()
+
+logging.basicConfig(
+    level=getattr(logging, settings.log_level, logging.INFO),
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
 )
 
-# Allow our React frontend to communicate with the backend
+app = FastAPI(
+    title="Brain MRI Analysis API",
+    description="Experimental radiology-guided explainable brain MRI analysis using LLaVA via Ollama",
+    version="1.1.0",
+)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:5174",
-        "http://127.0.0.1:5174"
-    ],
+    allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
-# Welcome endpoint
 @app.get("/")
 def home():
     return {
-        "message": "Brain MRI Analysis API is running!"
+        "message": "Brain MRI Analysis API is running.",
+        "experimental_notice": (
+            "Research and educational prototype only. Not a clinically validated diagnostic tool."
+        ),
     }
 
 
-# Backend health check
-@app.get("/api/health")
+@app.get("/api/health", response_model=HealthResponse)
 def health_check():
-    return {
-        "status": "healthy",
-        "project": "Brain MRI Analysis",
-        "model": "Not loaded yet"
-    }
-from app.routes.analysis import router as analysis_router
+    return check_ollama_health(get_settings())
+
 
 app.include_router(analysis_router, prefix="/api")

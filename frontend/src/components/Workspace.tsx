@@ -1,33 +1,59 @@
-
 import React, { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, DragEvent } from 'react';
 
-import type { PromptType, AnalysisResponse } from '../index';
+import type { AnalysisResponse, HealthStatus, PromptType } from '../index';
 import { analyzeImage, comparePrompts } from '../services/api';
 
 import {
-  UploadCloud,
-  Cpu,
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
-  FileImage,
-  X,
-  ScanLine,
-  Sparkles,
-  LoaderCircle,
-  ShieldCheck,
-  FileText,
-  GitCompareArrows,
-  Clock3,
   ChevronDown,
   ChevronUp,
+  Clock3,
+  Cpu,
+  FileImage,
+  FileText,
+  GitCompareArrows,
+  LoaderCircle,
+  ScanLine,
+  ShieldCheck,
+  Sparkles,
+  UploadCloud,
+  X,
 } from 'lucide-react';
 
 interface WorkspaceProps {
+  health: HealthStatus;
   onReportGenerated: (report: AnalysisResponse) => void;
 }
 
-const MAX_FILE_SIZE = 10 * 1024 * 1024;
+const MAX_IMAGE_SIZE = 10 * 1024 * 1024;
+const MAX_NIFTI_SIZE = 100 * 1024 * 1024;
+const ACCEPTED_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.nii', '.nii.gz'];
+
+const isNiftiFile = (file: File) => {
+  const lower = file.name.toLowerCase();
+  return lower.endsWith('.nii') || lower.endsWith('.nii.gz');
+};
+
+const isSupportedFile = (file: File) => {
+  const lower = file.name.toLowerCase();
+  return (
+    ACCEPTED_EXTENSIONS.some((ext) => lower.endsWith(ext)) ||
+    ['image/png', 'image/jpeg'].includes(file.type)
+  );
+};
+
+const isPreviewableImage = (file: File) => {
+  const lower = file.name.toLowerCase();
+  return (
+    ['image/png', 'image/jpeg'].includes(file.type) ||
+    lower.endsWith('.png') ||
+    lower.endsWith('.jpg') ||
+    lower.endsWith('.jpeg')
+  );
+};
 
 const promptOptions: {
   value: PromptType;
@@ -43,18 +69,18 @@ const promptOptions: {
   {
     value: 'tumor_focused',
     title: 'Tumor-Focused',
-    description: 'Focuses on possible lesion and tumour-related features.',
+    description: 'Examines focal signal features without assuming pathology.',
   },
   {
     value: 'radiology_guided',
     title: 'Radiology-Guided',
-    description: 'Structured observations using radiology-oriented prompts.',
+    description: 'Structured observations separating visual findings from uncertainty.',
     tag: 'Recommended',
   },
   {
     value: 'safety_aware',
     title: 'Safety-Aware',
-    description: 'Emphasizes uncertainty and limitations in AI findings.',
+    description: 'Emphasizes conservative reporting and explicit limitations.',
   },
 ];
 
@@ -80,10 +106,12 @@ const formatSeconds = (seconds: number) =>
     : 'Not reported';
 
 export const Workspace: React.FC<WorkspaceProps> = ({
+  health,
   onReportGenerated,
 }) => {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [processedPreview, setProcessedPreview] = useState<string | null>(null);
   const [promptType, setPromptType] =
     useState<PromptType>('radiology_guided');
 
@@ -114,20 +142,25 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const handleFile = (file?: File) => {
     if (!file) return;
 
-    const validType = ['image/png', 'image/jpeg'].includes(file.type);
-
-    if (!validType) {
-      setError('Unsupported format. Please upload a PNG or JPG MRI image.');
+    if (!isSupportedFile(file)) {
+      setError(
+        'Unsupported format. Please upload a PNG, JPEG, or NIfTI (.nii / .nii.gz) MRI file.'
+      );
       return;
     }
 
-    if (file.size > MAX_FILE_SIZE) {
-      setError('File exceeds the 10 MB upload limit.');
+    const nifti = isNiftiFile(file);
+    const maxBytes = nifti ? MAX_NIFTI_SIZE : MAX_IMAGE_SIZE;
+    if (file.size > maxBytes) {
+      setError(
+        `File exceeds the ${nifti ? '100 MB NIfTI' : '10 MB image'} upload limit.`
+      );
       return;
     }
 
     setSelectedFile(file);
-    setPreviewUrl(URL.createObjectURL(file));
+    setPreviewUrl(isPreviewableImage(file) ? URL.createObjectURL(file) : null);
+    setProcessedPreview(null);
     setError(null);
     setComparisonError(null);
     setComparisonResults(null);
@@ -149,6 +182,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const removeFile = () => {
     setSelectedFile(null);
     setPreviewUrl(null);
+    setProcessedPreview(null);
     setError(null);
     setComparisonError(null);
     setComparisonResults(null);
@@ -170,11 +204,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       message?: string;
     };
 
-    if (
-      apiError.code === 'ECONNABORTED' ||
-      apiError.code === 'ETIMEDOUT'
-    ) {
-      return 'The comparison took longer than the allowed time. The backend may still be processing. Please check with the backend team before retrying.';
+    if (apiError.code === 'ECONNABORTED' || apiError.code === 'ETIMEDOUT') {
+      return 'Ollama LLaVA inference timed out. CPU inference can take several minutes; verify Ollama is running and responsive before retrying.';
     }
 
     return (
@@ -188,7 +219,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
   const handleAnalyze = async () => {
     if (!selectedFile) {
-      setError('Please upload T1CE_slice.png before starting analysis.');
+      setError(
+        'Please upload a brain MRI image (PNG, JPEG, or NIfTI) before starting analysis.'
+      );
       return;
     }
 
@@ -204,6 +237,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         );
       }
 
+      if (result.previewImageBase64) {
+        setProcessedPreview(result.previewImageBase64);
+      }
+
       onReportGenerated(result);
     } catch (err: unknown) {
       setError(
@@ -217,19 +254,16 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     }
   };
 
-  const handleCompare = async () => {
+  const handleComparePrompts = async () => {
     if (!selectedFile) {
       setComparisonError(
-        'Please upload T1CE_slice.png before comparing prompts.'
+        'Please upload a brain MRI image (PNG, JPEG, or NIfTI) before comparing prompt strategies.'
       );
       return;
     }
 
     setComparing(true);
     setComparisonError(null);
-
-    // Previous successful results are deliberately preserved.
-    // They will only be replaced after a new comparison succeeds.
 
     try {
       const results = await comparePrompts(selectedFile);
@@ -268,6 +302,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         );
       }
 
+      if (results[0]?.previewImageBase64) {
+        setProcessedPreview(results[0].previewImageBase64);
+      }
+
       setComparisonResults(results);
       setExpandedReports({});
     } catch (err: unknown) {
@@ -297,6 +335,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     'safety_aware',
   ];
 
+  const activePreview = processedPreview || previewUrl;
+
   return (
     <section className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -306,31 +346,46 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             Imaging workspace
           </div>
           <h2 className="text-2xl font-bold text-white">
-            MRI Analysis Studio
+            Single-Scan MRI Analysis
           </h2>
           <p className="mt-2 text-sm text-slate-400">
-            Upload a brain MRI scan and configure your AI analysis.
+            Upload a 2D slice (PNG/JPEG) or 3D NIfTI volume (.nii/.nii.gz) for real Ollama LLaVA vision inference.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2 text-xs text-slate-400">
-          <ShieldCheck size={15} className="text-cyan-400" />
-          Research environment
+        <div
+          className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
+            health.inferenceReady
+              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+              : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+          }`}
+        >
+          <span
+            className={`h-2 w-2 rounded-full ${
+              health.inferenceReady ? 'bg-emerald-400' : 'bg-amber-400'
+            }`}
+          />
+          {health.inferenceReady
+            ? `Model ready: ${health.configuredModel}`
+            : health.ollamaReachable
+            ? `Model missing: ${health.configuredModel}`
+            : 'Ollama unavailable'}
         </div>
       </div>
 
-      <div className="flex items-start gap-3 rounded-xl border border-amber-500/20 bg-amber-500/5 p-4">
-        <AlertCircle size={19} className="mt-0.5 shrink-0 text-amber-400" />
-        <div>
-          <p className="text-sm font-semibold text-amber-300">
-            Research and educational use only
-          </p>
-          <p className="mt-1 text-xs leading-relaxed text-amber-200/60">
-            AI-generated findings are experimental and are not clinically
-            validated diagnoses. Do not use these results for medical decisions.
-          </p>
+      {!health.inferenceReady && (
+        <div className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
+          <AlertTriangle size={19} className="mt-0.5 shrink-0 text-amber-400" />
+          <div>
+            <p className="text-sm font-semibold text-amber-300">
+              Inference Not Ready
+            </p>
+            <p className="mt-1 text-xs leading-relaxed text-amber-200/80">
+              {health.detail}
+            </p>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
         <div className="space-y-5 rounded-2xl border border-slate-800 bg-slate-900/70 p-5 sm:p-6">
@@ -356,14 +411,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               dragging
                 ? 'scale-[1.01] border-cyan-400 bg-cyan-400/10'
                 : selectedFile
-                  ? 'border-emerald-500/40 bg-slate-950/60'
-                  : 'border-slate-700 bg-slate-950/40 hover:border-cyan-500/60 hover:bg-cyan-500/5'
+                ? 'border-emerald-500/40 bg-slate-950/60'
+                : 'border-slate-700 bg-slate-950/40 hover:border-cyan-500/60 hover:bg-cyan-500/5'
             }`}
           >
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/png,image/jpeg,.png,.jpg,.jpeg"
+              accept="image/png,image/jpeg,.png,.jpg,.jpeg,.nii,.nii.gz"
               onChange={handleFileChange}
               onClick={(event) => event.stopPropagation()}
               className="hidden"
@@ -371,13 +426,22 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
             {selectedFile ? (
               <div className="w-full space-y-4">
-                {previewUrl && (
-                  <div className="relative flex min-h-[190px] items-center justify-center rounded-lg bg-black/40 p-3">
+                {activePreview ? (
+                  <div className="relative flex min-h-[190px] flex-col items-center justify-center rounded-lg bg-black/40 p-3">
                     <img
-                      src={previewUrl}
+                      src={activePreview}
                       alt="Uploaded MRI scan preview"
                       className="max-h-[220px] max-w-full rounded-lg object-contain"
                     />
+                    {processedPreview && isNiftiFile(selectedFile) && (
+                      <span className="mt-2 text-[11px] text-cyan-300">
+                        Preprocessed 3-slice RAS axial montage sent to LLaVA
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-cyan-500/20 bg-cyan-500/5 p-6 text-xs text-cyan-200">
+                    3D NIfTI volume selected ({selectedFile.name}). After preprocessing and inference, the extracted 3-slice axial montage preview will render here.
                   </div>
                 )}
 
@@ -390,7 +454,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                       {selectedFile.name}
                     </p>
                     <p className="mt-1 text-xs text-slate-400">
-                      {formatSize(selectedFile.size)} · PNG/JPEG
+                      {formatSize(selectedFile.size)} ·{' '}
+                      {isNiftiFile(selectedFile)
+                        ? '3D NIfTI Volume'
+                        : '2D PNG/JPEG Image'}
                     </p>
                   </div>
                   <CheckCircle2 size={19} className="shrink-0 text-emerald-400" />
@@ -425,7 +492,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                   Browse files
                 </span>
                 <p className="mt-5 text-[11px] text-slate-500">
-                  Supported: PNG, JPG, JPEG · Maximum 10 MB
+                  Supported: PNG, JPG, JPEG (≤10 MB) or NIfTI .nii / .nii.gz (≤100 MB)
                 </p>
               </>
             )}
@@ -433,12 +500,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
           <div className="rounded-lg border border-cyan-500/10 bg-cyan-500/5 p-3">
             <p className="text-xs font-medium text-cyan-300">
-              Recommended input: T1CE_slice.png
+              Preprocessing & Slice Handling
             </p>
             <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
-              Use the individual T1CE modality for LLaVA analysis.
-              combined_mri.png is reserved for frontend visualisation.
-              The segmentation mask is not sent to the model.
+              2D PNG/JPEG inputs preserve intensity values with aspect-ratio padding. 3D NIfTI volumes are reoriented to canonical RAS, clipped (1st–99th percentile), and sampled at 3 representative axial levels (35%, 50%, 65% brain Z-span).
             </p>
           </div>
 
@@ -446,8 +511,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             <ShieldCheck size={14} className="text-emerald-400" />
             <span>
               {selectedFile
-                ? 'File selected and ready for analysis.'
-                : 'Your scan will be submitted to the configured backend.'}
+                ? 'File validated locally and ready for backend preprocessing.'
+                : 'Uploaded scans are processed in memory and not persisted to disk.'}
             </span>
           </div>
         </div>
@@ -553,13 +618,13 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             <button
               type="button"
               onClick={handleAnalyze}
-              disabled={loading || comparing || !selectedFile}
+              disabled={loading || comparing || !selectedFile || !health.inferenceReady}
               className="flex w-full items-center justify-center gap-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 py-4 text-sm font-semibold text-white shadow-lg shadow-cyan-900/20 transition-all duration-300 hover:from-cyan-400 hover:to-blue-500 disabled:cursor-not-allowed disabled:from-slate-700 disabled:to-slate-800"
             >
               {loading ? (
                 <>
                   <LoaderCircle size={19} className="animate-spin" />
-                  Processing MRI Scan...
+                  Running Ollama LLaVA Inference...
                 </>
               ) : (
                 <>
@@ -572,14 +637,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
             <button
               type="button"
-              onClick={handleCompare}
-              disabled={loading || comparing || !selectedFile}
+              onClick={handleComparePrompts}
+              disabled={loading || comparing || !selectedFile || !health.inferenceReady}
               className="flex w-full items-center justify-center gap-3 rounded-xl border border-violet-500/40 bg-violet-500/10 py-4 text-sm font-semibold text-violet-200 transition hover:border-violet-400 hover:bg-violet-500/20 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {comparing ? (
                 <>
                   <LoaderCircle size={19} className="animate-spin" />
-                  Comparing all four prompts...
+                  Comparing all four prompt strategies...
                 </>
               ) : (
                 <>
@@ -590,7 +655,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             </button>
 
             <p className="text-center text-[10px] text-slate-500">
-              Comparison runs all four strategies sequentially on the same image.
+              Prompt comparison runs all four strategies sequentially via Ollama on the same preprocessed scan.
             </p>
           </div>
         </div>
@@ -616,12 +681,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             <LoaderCircle size={20} className="animate-spin text-violet-300" />
             <div>
               <p className="text-sm font-semibold text-violet-200">
-                Running four prompt strategies
+                Running four prompt strategies sequentially
               </p>
               <p className="mt-1 text-xs text-slate-400">
-                The backend runs these sequentially. CPU inference can take
-                several minutes. Keep this page open and do not start another
-                analysis.
+                CPU/local LLaVA inference can take several minutes across four passes. Keep this page open until completion.
               </p>
             </div>
           </div>
@@ -637,14 +700,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                 Prompt laboratory
               </div>
               <h3 className="text-xl font-bold text-white">
-                Four-Strategy Comparison
+                Four-Strategy Prompt Comparison
               </h3>
               <p className="mt-1 text-xs text-slate-400">
-                Outputs generated from the same uploaded MRI image.
+                Experimental outputs generated from the same uploaded MRI image.
               </p>
             </div>
             <span className="self-start rounded-full border border-emerald-500/20 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300">
-              Comparison response received
+              4 live LLaVA runs completed
             </span>
           </div>
 
@@ -743,10 +806,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               Interpretation of comparison metrics
             </p>
             <p className="mt-1 text-xs leading-relaxed text-amber-200/60">
-              Assessable Field Rate measures how many of the seven report
-              fields were considered assessable. It does not measure medical
-              accuracy, factual grounding, or clinical performance. Faster
-              inference does not mean a more accurate report.
+              Assessable Field Rate measures how many of the seven report fields were considered assessable. It does not measure medical accuracy, factual grounding, or clinical performance.
             </p>
           </div>
         </section>
@@ -757,7 +817,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           <ScanLine size={20} className="text-cyan-400" />
           <div>
             <p className="text-xs font-medium text-slate-300">Image Input</p>
-            <p className="mt-1 text-[10px] text-slate-500">T1CE MRI slice</p>
+            <p className="mt-1 text-[10px] text-slate-500">PNG, JPEG, or 3D NIfTI</p>
           </div>
         </div>
 
@@ -765,7 +825,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           <Cpu size={20} className="text-violet-400" />
           <div>
             <p className="text-xs font-medium text-slate-300">AI Processing</p>
-            <p className="mt-1 text-[10px] text-slate-500">LLaVA inference</p>
+            <p className="mt-1 text-[10px] text-slate-500">
+              Ollama ({health.configuredModel})
+            </p>
           </div>
         </div>
 
@@ -774,7 +836,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           <div>
             <p className="text-xs font-medium text-slate-300">Output</p>
             <p className="mt-1 text-[10px] text-slate-500">
-              Seven-field structured report
+              Seven-field validated report
             </p>
           </div>
         </div>

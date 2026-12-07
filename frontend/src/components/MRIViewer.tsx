@@ -1,31 +1,17 @@
-
 import { useEffect, useState } from 'react';
 import {
   Activity,
+  AlertCircle,
   Brain,
   Database,
   Image as ImageIcon,
   Layers3,
   Loader2,
-  AlertCircle,
 } from 'lucide-react';
+import type { SampleInfo } from '../index';
+import { fetchSamples, getSampleAssetUrl } from '../services/api';
 
 type ViewKey = 'combined' | 'T1' | 'T1CE' | 'T2' | 'FLAIR' | 'mask';
-
-interface PatientSample {
-  id: string;
-  slice: number;
-  tumourPixels: number;
-}
-
-type SampleMetadata = Record<string, unknown>;
-
-const samples: PatientSample[] = [
-  { id: 'BraTS2021_00495', slice: 84, tumourPixels: 2068 },
-  { id: 'BraTS2021_00621', slice: 69, tumourPixels: 789 },
-  { id: 'BraTS2021_00000', slice: 74, tumourPixels: 1978 },
-  { id: 'BraTS2021_00002', slice: 78, tumourPixels: 5220 },
-];
 
 const views: {
   key: ViewKey;
@@ -80,119 +66,117 @@ const labelDescriptions = [
 
 function displayMetadataValue(value: unknown): string {
   if (value === null || value === undefined) return '—';
-
-  if (typeof value === 'object') {
-    return JSON.stringify(value);
-  }
-
+  if (typeof value === 'object') return JSON.stringify(value);
   return String(value);
 }
 
 export default function MRIViewer() {
-  const [selectedPatient, setSelectedPatient] = useState(
-    samples[0].id
-  );
-
+  const [samples, setSamples] = useState<SampleInfo[]>([]);
+  const [loadingSamples, setLoadingSamples] = useState(true);
+  const [samplesError, setSamplesError] = useState<string | null>(null);
+  const [selectedPatient, setSelectedPatient] = useState<string>('');
   const [activeView, setActiveView] = useState<ViewKey>('combined');
-
-  const [metadata, setMetadata] = useState<SampleMetadata | null>(null);
-  const [metadataError, setMetadataError] = useState(false);
   const [imageError, setImageError] = useState(false);
-
-  const currentSample =
-    samples.find((sample) => sample.id === selectedPatient) ?? samples[0];
-
-  const samplePath = `/samples/${selectedPatient}`;
-
-  const selectedView = views.find(
-    (view) => view.key === activeView
-  )!;
-
-  const imageUrl = `${samplePath}/${selectedView.filename}`;
 
   useEffect(() => {
     let cancelled = false;
 
-    const loadMetadata = async () => {
-      setMetadata(null);
-      setMetadataError(false);
-
+    const loadSamples = async () => {
+      setLoadingSamples(true);
+      setSamplesError(null);
       try {
-        const response = await fetch(`${samplePath}/metadata.json`);
-
-        if (!response.ok) {
-          throw new Error('Could not load sample metadata');
-        }
-
-        const data: SampleMetadata = await response.json();
-
+        const list = await fetchSamples();
         if (!cancelled) {
-          setMetadata(data);
-          setMetadataError(false);
+          setSamples(list);
+          if (list.length > 0) {
+            setSelectedPatient(list[0].id);
+          }
         }
       } catch {
         if (!cancelled) {
-          setMetadataError(true);
+          setSamplesError(
+            'Unable to load local preprocessed samples from the backend.'
+          );
         }
+      } finally {
+        if (!cancelled) setLoadingSamples(false);
       }
     };
 
-    loadMetadata();
-
+    loadSamples();
     return () => {
       cancelled = true;
     };
-  }, [samplePath]);
+  }, []);
 
-  const metadataEntries = metadata
-    ? Object.entries(metadata).filter(
+  const currentSample =
+    samples.find((sample) => sample.id === selectedPatient) ?? samples[0];
+
+  const selectedView = views.find((view) => view.key === activeView)!;
+
+  const imageUrl = currentSample
+    ? getSampleAssetUrl(currentSample.id, selectedView.filename)
+    : '';
+
+  const metadataEntries = currentSample
+    ? Object.entries(currentSample.metadata).filter(
         ([, value]) => value !== null && value !== undefined
       )
     : [];
 
-  const changePatient = (patientId: string) => {
-    setSelectedPatient(patientId);
-    setActiveView('combined');
-    setImageError(false);
-  };
+  if (loadingSamples) {
+    return (
+      <div className="flex items-center gap-2 rounded-2xl border border-slate-800 bg-slate-900/70 p-6 text-sm text-slate-400">
+        <Loader2 size={16} className="animate-spin text-cyan-400" />
+        Checking for local BraTS demo samples...
+      </div>
+    );
+  }
 
-  const changeView = (view: ViewKey) => {
-    setActiveView(view);
-    setImageError(false);
-  };
+  if (samplesError || samples.length === 0) {
+    return (
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 text-sm text-slate-400">
+        <div className="flex items-center gap-2 text-amber-300 font-semibold mb-1">
+          <Database size={16} />
+          DEMO DATA — Preprocessed Sample Viewer
+        </div>
+        <p className="text-xs leading-relaxed text-slate-400">
+          {samplesError ||
+            'No local preprocessed BraTS samples were found in data/processed/. You can still upload any PNG, JPEG, or NIfTI (.nii / .nii.gz) scan directly below.'}
+        </p>
+      </div>
+    );
+  }
 
   return (
     <section className="space-y-6 text-slate-100">
-
-      {/* Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <div className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.2em] text-cyan-400">
             <Activity size={15} />
-            Dataset exploration
+            DEMO DATA · Preprocessed Dataset Explorer
           </div>
 
           <h2 className="text-2xl font-bold tracking-tight">
-            MRI Sample Viewer
+            MRI Sample Viewer (BraTS Reference Data)
           </h2>
 
           <p className="mt-1 text-sm text-slate-400">
-            Explore four preprocessed BraTS 2021 samples and their MRI modalities.
+            Inspect locally preprocessed BraTS 2021 reference slices. These are dataset reference assets, not AI-generated results.
           </p>
         </div>
 
         <div className="flex items-center gap-2 self-start rounded-full border border-cyan-500/20 bg-cyan-500/10 px-3 py-2 text-xs text-cyan-300">
           <span className="h-2 w-2 rounded-full bg-cyan-400" />
-          {selectedPatient}
+          DEMO DATA: {currentSample.id}
         </div>
       </div>
 
-      {/* Patient selector */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
         <div className="mb-4 flex items-center gap-2">
           <Database size={17} className="text-cyan-400" />
           <h3 className="text-sm font-semibold">
-            Select MRI Patient Sample
+            Available Local Samples ({samples.length})
           </h3>
         </div>
 
@@ -201,63 +185,41 @@ export default function MRIViewer() {
             <button
               key={sample.id}
               type="button"
-              onClick={() => changePatient(sample.id)}
+              onClick={() => {
+                setSelectedPatient(sample.id);
+                setActiveView('combined');
+                setImageError(false);
+              }}
               className={`rounded-xl border p-4 text-left transition ${
-                selectedPatient === sample.id
+                currentSample.id === sample.id
                   ? 'border-cyan-400/60 bg-cyan-400/10'
                   : 'border-slate-700 bg-slate-950/60 hover:border-slate-500'
               }`}
             >
               <p
                 className={`text-xs font-semibold ${
-                  selectedPatient === sample.id
+                  currentSample.id === sample.id
                     ? 'text-cyan-300'
                     : 'text-slate-200'
                 }`}
               >
                 {sample.id}
               </p>
-
               <p className="mt-2 text-xs text-slate-500">
-                Axial slice: {sample.slice}
+                Axial slice: {sample.selectedAxialSlice ?? 'N/A'}
               </p>
-
               <p className="mt-1 text-xs text-slate-500">
-                Mask pixels: {sample.tumourPixels.toLocaleString()}
+                Mask pixels:{' '}
+                {sample.tumourPixelsOnSelectedSlice !== null
+                  ? sample.tumourPixelsOnSelectedSlice.toLocaleString()
+                  : 'N/A'}
               </p>
             </button>
           ))}
         </div>
       </div>
 
-      {/* Selected sample information */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-          <p className="text-xs text-slate-500">Selected slice</p>
-          <p className="mt-1 text-2xl font-bold text-cyan-300">
-            {currentSample.slice}
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-          <p className="text-xs text-slate-500">Tumour-mask pixels</p>
-          <p className="mt-1 text-2xl font-bold text-violet-300">
-            {currentSample.tumourPixels.toLocaleString()}
-          </p>
-        </div>
-
-        <div className="col-span-2 rounded-xl border border-slate-800 bg-slate-900/70 p-4 sm:col-span-1">
-          <p className="text-xs text-slate-500">Image dimensions</p>
-          <p className="mt-1 text-2xl font-bold text-slate-200">
-            336 × 336
-          </p>
-        </div>
-      </div>
-
-      {/* MRI image and controls */}
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.6fr)_minmax(260px,0.8fr)]">
-
-        {/* Main image */}
         <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/70">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-5 py-4">
             <div className="flex items-center gap-2">
@@ -268,63 +230,52 @@ export default function MRIViewer() {
             </div>
 
             <span className="text-xs text-slate-500">
-              336 × 336 source slices
+              {currentSample.imageResize
+                ? `${currentSample.imageResize.join(' × ')} source slices`
+                : 'Preprocessed PNG'}
             </span>
           </div>
 
-          <div className="flex min-h-[340px] items-center justify-center bg-slate-950 p-4 sm:min-h-[440px]">
-
+          <div className="flex min-h-[340px] items-center justify-center bg-slate-950 p-4 sm:min-h-[420px]">
             {imageError ? (
               <div className="max-w-sm text-center">
                 <AlertCircle
                   className="mx-auto mb-3 text-amber-400"
                   size={34}
                 />
-
                 <p className="font-medium text-slate-300">
-                  Image could not be loaded
+                  Sample image unavailable
                 </p>
-
                 <p className="mt-2 text-xs leading-5 text-slate-500">
-                  Check whether {selectedView.filename} exists inside
-                  {` ${selectedPatient}`} under public/samples.
-                  The other patient assets may not have been copied yet.
+                  {selectedView.filename} was not found for {currentSample.id}.
                 </p>
               </div>
             ) : (
               <img
                 key={imageUrl}
                 src={imageUrl}
-                alt={`${selectedPatient} ${selectedView.label} MRI view`}
+                alt={`${currentSample.id} ${selectedView.label} MRI view`}
                 onError={() => setImageError(true)}
-                className="max-h-[420px] max-w-full rounded-lg object-contain"
+                className="max-h-[400px] max-w-full rounded-lg object-contain"
               />
             )}
           </div>
 
           <div className="border-t border-slate-800 px-5 py-4">
-            <p className="text-sm text-slate-300">
-              {selectedView.description}
-            </p>
-
+            <p className="text-sm text-slate-300">{selectedView.description}</p>
             {activeView === 'mask' && (
               <p className="mt-2 text-xs leading-5 text-amber-300">
-                Ground-truth dataset annotation. This is not a segmentation
-                generated by the AI model.
+                Ground-truth dataset annotation. Not generated by the AI model.
               </p>
             )}
           </div>
         </div>
 
-        {/* Side controls */}
         <aside className="space-y-5">
-
           <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
             <div className="mb-4 flex items-center gap-2">
               <Layers3 size={17} className="text-cyan-400" />
-              <h3 className="text-sm font-semibold">
-                Image modalities
-              </h3>
+              <h3 className="text-sm font-semibold">Image modalities</h3>
             </div>
 
             <div className="grid grid-cols-2 gap-2">
@@ -332,17 +283,17 @@ export default function MRIViewer() {
                 <button
                   key={view.key}
                   type="button"
-                  onClick={() => changeView(view.key)}
+                  onClick={() => {
+                    setActiveView(view.key);
+                    setImageError(false);
+                  }}
                   className={`rounded-xl border px-3 py-3 text-left text-sm transition ${
                     activeView === view.key
                       ? 'border-cyan-400/60 bg-cyan-400/10 text-cyan-300'
                       : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500'
                   }`}
                 >
-                  <span className="block font-semibold">
-                    {view.label}
-                  </span>
-
+                  <span className="block font-semibold">{view.label}</span>
                   <span className="mt-1 block text-[11px] text-slate-500">
                     {view.key === 'mask' ? 'Annotation' : 'MRI image'}
                   </span>
@@ -354,14 +305,8 @@ export default function MRIViewer() {
           <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
             <div className="mb-3 flex items-center gap-2">
               <Brain size={17} className="text-violet-400" />
-              <h3 className="text-sm font-semibold">
-                Segmentation labels
-              </h3>
+              <h3 className="text-sm font-semibold">Segmentation labels</h3>
             </div>
-
-            <p className="mb-3 text-xs leading-5 text-slate-500">
-              Original BraTS label values preserved in the ground-truth mask.
-            </p>
 
             <div className="space-y-3">
               {labelDescriptions.map((item) => (
@@ -369,7 +314,6 @@ export default function MRIViewer() {
                   <span className="flex h-6 min-w-7 items-center justify-center rounded-md border border-slate-700 bg-slate-950 px-2 text-xs font-bold text-cyan-300">
                     {item.value}
                   </span>
-
                   <span className="pt-1 text-xs leading-4 text-slate-300">
                     {item.label}
                   </span>
@@ -380,30 +324,12 @@ export default function MRIViewer() {
         </aside>
       </div>
 
-      {/* Metadata */}
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
-        <div className="mb-4 flex items-center gap-2">
-          <Database size={17} className="text-cyan-400" />
-          <h3 className="text-sm font-semibold">
-            Sample metadata
-          </h3>
-        </div>
-
-        {metadataError ? (
-          <p className="text-sm text-amber-300">
-            Metadata could not be loaded. Check that metadata.json
-            exists in the selected patient folder.
-          </p>
-        ) : metadata === null ? (
-          <div className="flex items-center gap-2 text-sm text-slate-400">
-            <Loader2 size={15} className="animate-spin" />
-            Loading sample metadata...
+      {metadataEntries.length > 0 && (
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
+          <div className="mb-4 flex items-center gap-2">
+            <Database size={17} className="text-cyan-400" />
+            <h3 className="text-sm font-semibold">Sample metadata</h3>
           </div>
-        ) : metadataEntries.length === 0 ? (
-          <p className="text-sm text-slate-400">
-            No metadata fields were found.
-          </p>
-        ) : (
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {metadataEntries.map(([key, value]) => (
               <div
@@ -413,23 +339,14 @@ export default function MRIViewer() {
                 <p className="mb-1 text-[11px] uppercase tracking-wider text-slate-500">
                   {key.replace(/[_-]/g, ' ')}
                 </p>
-
                 <p className="break-words text-sm font-medium text-slate-200">
                   {displayMetadataValue(value)}
                 </p>
               </div>
             ))}
           </div>
-        )}
-      </div>
-
-      <p className="text-xs leading-5 text-slate-500">
-        Research demonstration using preprocessed BraTS 2021 samples.
-        The displayed segmentation is ground truth supplied with the
-        dataset and must not be interpreted as an AI-generated result
-        or a clinical diagnosis. Tumour-mask pixel counts are not
-        physical volume measurements.
-      </p>
+        </div>
+      )}
     </section>
   );
 }
